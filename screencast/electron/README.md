@@ -1,0 +1,39 @@
+# Screencast
+
+Simple Windows screen recorder (portable .exe, no installer) with a webcam bubble.
+
+## Run
+
+- From source: `npm start`
+- Portable app: `dist\Screencast 1.0.0.exe` (build with `npm run dist`)
+
+## Use
+
+1. **Select** -> drag a box. `Esc` cancels.
+2. Camera turns on. The bubble shows in the box's bottom-right corner.
+3. Drag the toolbar out of the box. (It shows in the video if it's inside.)
+4. **Start** -> 3-2-1 countdown -> recording. Mic is on only while recording.
+5. **Pause / Resume**, then **Stop**.
+6. **Save** -> choose where to put the MP4.
+7. **Cancel** removes the box and turns the camera off.
+
+## Dev self-test
+
+`npm run selftest -- --out=C:\path\test.mp4`
+
+Runs select -> countdown -> record -> pause -> resume -> stop -> save with no dialogs, then quits.
+It uses the real camera, mic, and screen.
+
+Add `--sync` to check audio/video sync instead. It uses a fake camera, a beep instead of the mic, and a window that flashes white each second inside the box (`src/flash-test.html`). Compare flash and beep times in the output; they should match within about 0.1 s.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `src/main.js` | App state, windows, save, remux with ffmpeg, offline lock-down |
+| `src/recorder.*` | Hidden window: crops the screen, adds mic, writes MP4 |
+| `src/toolbar.*` | Toolbar buttons and timer |
+| `src/selector.*` | Drag-a-box screen |
+| `src/bubble.*` | Webcam bubble |
+| `src/border.*` | Outline around the box (drawn outside it, so not recorded) |
+| `src/countdown.*` | 3-2-1 countdown |

@@ -1,0 +1,64 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+  <title>Screencast</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    body {
+      font: 13px "Segoe UI", system-ui, sans-serif;
+      color: #e6e6e6;
+      background: #1f2328;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 8px;
+      -webkit-app-region: drag;
+      user-select: none;
+    }
+    .grip { color: #6b7280; font-size: 16px; padding: 0 4px; cursor: move; }
+    .sep { width: 1px; height: 24px; background: #3a3f46; margin: 0 2px; }
+    button {
+      -webkit-app-region: no-drag;
+      font: inherit;
+      color: #e6e6e6;
+      background: #2d333b;
+      border: 1px solid #444c56;
+      border-radius: 6px;
+      height: 32px;
+      padding: 0 12px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #373e47; }
+    button:disabled { opacity: 0.4; cursor: default; }
+    #start:not(:disabled) { background: #b62324; border-color: #da3633; }
+    #pause { min-width: 72px; }
+    #status {
+      flex: 1;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+      color: #9ca3af;
+      white-space: nowrap;
+    }
+    #status.live { color: #ff6b6b; }
+    #close { padding: 0 10px; background: transparent; border-color: transparent; }
+    #close:hover { background: #b62324; }
+  </style>
+</head>
+<body>
+  <span class="grip" title="Drag to move">⋮⋮</span>
+  <button id="select" title="Drag a box on the screen">Select</button>
+  <button id="cancel" title="Remove the selection">Cancel</button>
+  <span class="sep"></span>
+  <button id="start">Start</button>
+  <button id="pause">Pause</button>
+  <button id="stop">Stop</button>
+  <span class="sep"></span>
+  <button id="save">Save</button>
+  <span id="status">Ready</span>
+  <button id="close" title="Close">✕</button>
+  <script src="toolbar.js"></script>
+</body>
+</html>
