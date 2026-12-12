@@ -14,11 +14,14 @@ const MIN_SEL = 200;
 const COUNTDOWN_SECS = 3;
 const BORDER_GAP = 2; // space between box edge and border, so the border is never recorded
 const BORDER_W = 2;
+const FINISH_TIMEOUT_MS = 10000; // max wait for the recorder's last chunk after Stop
 
 const TEMP_DIR = path.join(os.tmpdir(), 'screencast');
 const PRELOAD = path.join(__dirname, 'preload.js');
 const SELFTEST = process.argv.includes('--selftest');
 const SYNCTEST = SELFTEST && process.argv.includes('--sync'); // A/V sync check with test signals
+// Self-test only: simulate a recorder failure (crash | hang | crash-countdown).
+const FAULT = SELFTEST ? (process.argv.find((a) => a.startsWith('--fault=')) || '').slice(8) : '';
 
 let toolbar = null;
 let recorder = null;
@@ -38,7 +41,7 @@ const st = {
   runningSince: null,
 };
 let modeBeforeSelect = 'idle';
-let rec = null; // { ready, resolveReady, began, rawPath, stream, startedAt }
+let rec = null; // { ready, resolveReady, began, rawPath, stream, startedAt, stopTimer, failReason }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (SYNCTEST) app.commandLine.appendSwitch('use-fake-device-for-media-stream');
@@ -290,19 +293,43 @@ function cancelSelection() {
 function createRecorder() {
   let resolveReady;
   const ready = new Promise((res) => { resolveReady = res; });
-  rec = { ready, resolveReady, began: false, rawPath: null, stream: null, startedAt: null };
-  recorder = new BrowserWindow({
+  rec = {
+    ready, resolveReady, began: false, rawPath: null, stream: null, startedAt: null, stopTimer: null, failReason: null,
+  };
+  const w = new BrowserWindow({
     show: false,
     width: 320,
     height: 240,
     skipTaskbar: true,
     webPreferences: webPrefs({ backgroundThrottling: false }),
   });
-  recorder.loadFile(file('recorder.html'));
+  recorder = w;
+  w.webContents.on('render-process-gone', (_e, details) => {
+    if (w !== recorder) return; // already closed or replaced
+    onRecorderGone(details.reason);
+  });
+  w.loadFile(file('recorder.html'));
+}
+
+function onRecorderGone(reason) {
+  log('recorder gone:', reason);
+  closeRecorder();
+  if (!rec) return;
+  rec.resolveReady(false);
+  if (st.mode === 'countdown' && !rec.began) {
+    abortCountdown();
+    message('Could not start recording. The recorder stopped unexpectedly.', 'error');
+  } else if (['recording', 'paused', 'finishing'].includes(st.mode)) {
+    rec.failReason = 'The recorder stopped unexpectedly.';
+    if (st.mode === 'finishing') finalize();
+    else stop(); // no recorder, so this goes straight to finalize()
+  }
 }
 
 function closeRecorder() {
-  recorder = destroy(recorder);
+  const w = recorder;
+  recorder = null; // clear first, so our own destroy is not treated as a crash
+  destroy(w);
 }
 
 ipcMain.handle('rec:config', () => ({
@@ -438,13 +465,25 @@ function stop() {
   if (st.runningSince) st.elapsedMs += Date.now() - st.runningSince;
   st.runningSince = null;
   setMode('finishing');
-  if (recorder && !recorder.isDestroyed()) recorder.webContents.send('rec:stop');
-  else finalize();
+  if (recorder && !recorder.isDestroyed()) {
+    recorder.webContents.send('rec:stop');
+    if (rec) rec.stopTimer = setTimeout(onStopTimeout, FINISH_TIMEOUT_MS);
+  } else {
+    finalize();
+  }
+}
+
+function onStopTimeout() {
+  if (st.mode !== 'finishing') return;
+  log('recorder did not stop in time');
+  if (rec) rec.failReason = 'The recorder did not finish in time.';
+  finalize();
 }
 
 async function finalize() {
   if (st.mode !== 'finishing' || !rec) return;
-  const { rawPath, stream, startedAt } = rec;
+  clearTimeout(rec.stopTimer);
+  const { rawPath, stream, startedAt, failReason } = rec;
   rec = null;
   closeRecorder();
   if (stream && !stream.destroyed) {
@@ -456,8 +495,10 @@ async function finalize() {
   const size = rawPath && fs.existsSync(rawPath) ? fs.statSync(rawPath).size : 0;
   if (!size) {
     if (rawPath) fs.rmSync(rawPath, { force: true });
-    message('Nothing was recorded.', 'warning');
+    if (failReason) message(`${failReason} The recording could not be kept.`, 'error');
+    else message('Nothing was recorded.', 'warning');
   } else {
+    if (failReason) message(`${failReason} The recording was kept up to that point.`, 'warning');
     const out = path.join(TEMP_DIR, `rec-${Date.now()}.mp4`);
     try {
       await remux(rawPath, out);
@@ -582,6 +623,12 @@ function selftest() {
     const [recMs, pauseMs] = SYNCTEST ? [3000, 2000] : [2000, 1500];
     await wait(1500);
     await start();
+    if (FAULT) {
+      await faultTest(recMs, wait, until);
+      quitting = true;
+      app.quit();
+      return;
+    }
     await until(() => st.mode === 'recording');
     await wait(recMs);
     if (!SYNCTEST) await shot('toolbar-recording');
@@ -602,6 +649,38 @@ function selftest() {
     console.error('selftest failed', err);
     app.exit(1);
   });
+}
+
+// Self-test only: break the recorder on purpose and check the app recovers.
+async function faultTest(recMs, wait, until) {
+  const check = (ok, what) => {
+    if (!ok) throw new Error(`fault=${FAULT}: ${what}`);
+  };
+  const t0 = Date.now();
+  if (FAULT === 'crash-countdown') {
+    await until(() => recorder && st.mode === 'countdown');
+    await wait(1000);
+    recorder.webContents.forcefullyCrashRenderer();
+    await until(() => st.mode === 'selected');
+    check(!st.unsaved, 'expected no recording');
+  } else if (FAULT === 'crash' || FAULT === 'hang') {
+    await until(() => st.mode === 'recording');
+    await wait(recMs);
+    if (FAULT === 'crash') {
+      recorder.webContents.forcefullyCrashRenderer();
+    } else {
+      recorder.webContents.executeJavaScript('for (;;) {}').catch(() => {});
+      await wait(300);
+      stop();
+    }
+    await until(() => st.mode === 'selected');
+    // MP4 MediaRecorder holds all data until stop, so nothing can be kept (see REVIEW-ITEMS #8).
+    check(!st.unsaved, 'expected no recording');
+  } else {
+    throw new Error(`unknown fault: ${FAULT}`);
+  }
+  cancelSelection();
+  log(`fault test passed: ${FAULT} (${Date.now() - t0} ms)`);
 }
 
 // ---------- app lifecycle ----------

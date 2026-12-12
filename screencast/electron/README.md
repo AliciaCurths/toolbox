@@ -26,6 +26,11 @@ It uses the real camera, mic, and screen.
 
 Add `--sync` to check audio/video sync instead. It uses a fake camera, a beep instead of the mic, and a window that flashes white each second inside the box (`src/flash-test.html`). Compare flash and beep times in the output; they should match within about 0.1 s.
 
+Add `--fault=<case>` to check that the app recovers when the hidden recorder fails. It exits with code 1 if the app does not end up back in "selected".
+- `crash-countdown`: the recorder crashes during 3-2-1.
+- `crash`: the recorder crashes while recording.
+- `hang`: the recorder freezes before Stop. This takes about 10 s, the finish timeout.
+
 ## Files
 
 | File | Purpose |
