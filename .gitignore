@@ -1,9 +1,6 @@
 # Python
 .venv
 
-# Local files
-*local*
-
 # Node / Electron
 node_modules/
 dist/
