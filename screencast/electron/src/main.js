@@ -43,7 +43,7 @@ const st = {
   runningSince: null,
 };
 let modeBeforeSelect = 'idle';
-let rec = null; // { ready, resolveReady, began, rawPath, stream, startedAt, stopTimer, failReason }
+let rec = null; // { ready, resolveReady, began, rawPath, stream, startedAt, stopTimer, failReason, captureError }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (SYNCTEST) app.commandLine.appendSwitch('use-fake-device-for-media-stream');
@@ -242,12 +242,14 @@ ipcMain.on('select:done', (e, r) => {
   // Scale in case the window size differs from the display size.
   const sx = d.bounds.width / r.vw;
   const sy = d.bounds.height / r.vh;
-  const rel = {
-    x: Math.round(r.x * sx),
-    y: Math.round(r.y * sy),
-    width: Math.round(r.width * sx),
-    height: Math.round(r.height * sy),
-  };
+  // Clamp each edge to the monitor, as a backup to the selector's own clamp.
+  const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(v)));
+  const left = clamp(r.x * sx, d.bounds.width);
+  const top = clamp(r.y * sy, d.bounds.height);
+  const right = clamp((r.x + r.width) * sx, d.bounds.width);
+  const bottom = clamp((r.y + r.height) * sy, d.bounds.height);
+  const rel = { x: left, y: top, width: right - left, height: bottom - top };
+  if (rel.width < 2 || rel.height < 2) return setMode(modeBeforeSelect); // nothing left on this monitor
   applySelection(d, rel);
 });
 
@@ -351,6 +353,26 @@ ipcMain.handle('rec:config', () => ({
   testSignal: SYNCTEST,
 }));
 
+/**
+ * Finds the capture source for the selected monitor. Returns null rather than guess,
+ * so the wrong screen is never recorded.
+ */
+function pickSource(sources, displays, displayId) {
+  const idOf = (s) => (FAULT === 'monitor-id' ? '' : s.display_id); // self-test: Windows left ids blank
+  const wanted = FAULT === 'monitor-gone' ? 'gone' : displayId; // self-test: monitor was unplugged
+  const match = sources.find((s) => idOf(s) === wanted);
+  if (match) return match;
+  // No id match. Only safe if there is one monitor and it is the selected one.
+  if (sources.length === 1 && displays.length === 1 && String(displays[0].id) === wanted) {
+    log('capture source: no id match, using the only screen');
+    return sources[0];
+  }
+  log('capture source: no match for display', wanted,
+    'sources:', JSON.stringify(sources.map((s) => ({ id: s.id, display_id: idOf(s) }))),
+    'displays:', JSON.stringify(displays.map((d) => d.id)));
+  return null;
+}
+
 ipcMain.on('rec:ready', () => rec && rec.resolveReady(true));
 
 ipcMain.on('rec:error', (_e, text) => {
@@ -358,8 +380,9 @@ ipcMain.on('rec:error', (_e, text) => {
   if (!rec) return;
   rec.resolveReady(false);
   if (st.mode === 'countdown' && !rec.began) {
+    const reason = rec.captureError || text;
     abortCountdown();
-    message(`Could not start recording.\n${text}`, 'error');
+    message(`Could not start recording.\n${reason}`, 'error');
   } else if (st.mode === 'recording' || st.mode === 'paused') {
     message(`Recording problem: ${text}`, 'error');
     stop();
@@ -604,13 +627,19 @@ function lockDown() {
   ses.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media' || perm === 'display-capture'));
   ses.setPermissionCheckHandler((_wc, perm) => perm === 'media' || perm === 'display-capture');
   ses.setDisplayMediaRequestHandler(async (_req, cb) => {
+    let src = null;
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-      const id = st.selection ? String(st.selection.displayId) : '';
-      const src = sources.find((s) => s.display_id === id) || sources[0];
+      src = st.selection && pickSource(sources, screen.getAllDisplays(), String(st.selection.displayId));
+      if (!src && rec) rec.captureError = 'Could not find the selected monitor. Select the box again and retry.';
+    } catch (err) {
+      log('capture source error:', err.message);
+    }
+    try {
       cb(src ? { video: src } : {});
-    } catch {
-      cb({});
+    } catch (err) {
+      // Refusing with {} rejects the request but also throws here. Expected.
+      log('capture refused:', err.message);
     }
   });
   app.on('web-contents-created', (_e, wc) => {
@@ -649,13 +678,13 @@ function selftest() {
     }
     const [recMs, pauseMs] = SYNCTEST ? [3000, 2000] : [2000, 1500];
     await wait(1500);
-    await start();
     if (FAULT) {
       await faultTest(out, recMs, wait, until);
       quitting = true;
       app.quit();
       return;
     }
+    await start();
     await until(() => st.mode === 'recording');
     await wait(recMs);
     if (!SYNCTEST) await shot('toolbar-recording');
@@ -684,6 +713,7 @@ async function faultTest(out, recMs, wait, until) {
     if (!ok) throw new Error(`fault=${FAULT}: ${what}`);
   };
   const t0 = Date.now();
+  if (FAULT !== 'drag-past-edge') await start();
   if (FAULT === 'crash-countdown') {
     await until(() => recorder && st.mode === 'countdown');
     await wait(1000);
@@ -725,6 +755,41 @@ async function faultTest(out, recMs, wait, until) {
     check(st.mode === 'selected', `expected mode selected, got ${st.mode}`);
     check(!st.unsaved, 'expected the recording to be saved');
     check(fs.statSync(out).size === size, 'saved file has the wrong size');
+  } else if (FAULT === 'monitor-id') {
+    // Ids blank, one monitor: the safe fallback should record normally.
+    await until(() => st.mode === 'recording');
+    await wait(recMs);
+    stop();
+    await until(() => st.mode === 'selected');
+    check(st.unsaved, 'expected a recording');
+    await save(out);
+  } else if (FAULT === 'monitor-gone') {
+    let recorded = false;
+    await until(() => {
+      recorded = recorded || st.mode === 'recording';
+      return st.mode === 'selected';
+    });
+    check(!recorded && !st.unsaved, 'expected no recording');
+  } else if (FAULT === 'drag-past-edge') {
+    const d = screen.getDisplayNearestPoint(st.selection.rect);
+    const { width: W, height: H } = d.bounds;
+    const drag = async (from, to) => {
+      startSelect();
+      await until(() => selectors.length && selectors.every((w) => w.isVisible() && !w.webContents.isLoading()));
+      await wait(300);
+      const wc = selectors.find((w) => w.displayId === d.id).webContents;
+      wc.sendInputEvent({ type: 'mouseDown', x: from[0], y: from[1], button: 'left', clickCount: 1 });
+      wc.sendInputEvent({ type: 'mouseMove', x: to[0], y: to[1], modifiers: ['leftButtonDown'] });
+      wc.sendInputEvent({ type: 'mouseUp', x: to[0], y: to[1], button: 'left', clickCount: 1 });
+      await until(() => st.mode === 'selected');
+      return st.selection.rel;
+    };
+    let r = await drag([200, 200], [W + 400, H + 300]);
+    log('drag down-right:', JSON.stringify(r));
+    check(r.x === 200 && r.y === 200 && r.x + r.width === W && r.y + r.height === H, 'box not clamped at bottom-right');
+    r = await drag([600, 500], [-300, -200]);
+    log('drag up-left:', JSON.stringify(r));
+    check(r.x === 0 && r.y === 0 && r.width === 600 && r.height === 500, 'box not clamped at top-left');
   } else {
     throw new Error(`unknown fault: ${FAULT}`);
   }

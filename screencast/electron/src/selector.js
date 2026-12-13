@@ -5,11 +5,16 @@ const hint = document.getElementById('hint');
 let start = null;
 let rect = null;
 
+const clamp = (v, max) => Math.max(0, Math.min(max, v));
+
 function update(e) {
-  const x = Math.min(start.x, e.clientX);
-  const y = Math.min(start.y, e.clientY);
-  const width = Math.abs(e.clientX - start.x);
-  const height = Math.abs(e.clientY - start.y);
+  // Keep the box on this monitor, even if the mouse moves onto another one.
+  const cx = clamp(e.clientX, window.innerWidth);
+  const cy = clamp(e.clientY, window.innerHeight);
+  const x = Math.min(start.x, cx);
+  const y = Math.min(start.y, cy);
+  const width = Math.abs(cx - start.x);
+  const height = Math.abs(cy - start.y);
   rect = { x, y, width, height };
   Object.assign(box.style, { left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px`, display: 'block' });
   size.textContent = `${width} × ${height}`;

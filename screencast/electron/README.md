@@ -31,6 +31,9 @@ Add `--fault=<case>` to check that the app recovers when the hidden recorder fai
 - `crash`: the recorder crashes while recording.
 - `hang`: the recorder freezes before Stop. This takes about 10 s, the finish timeout.
 - `save-race`: clicks Start, Save, Select and Cancel while a save is copying. Checks the file is saved whole.
+- `monitor-id`: pretends Windows left the capture source's monitor id blank. With one monitor, it should still record.
+- `monitor-gone`: pretends the selected monitor was unplugged. Recording should not start, and an error is shown.
+- `drag-past-edge`: simulates drags past the screen edges. The box should stop at the edge.
 - `save-close`: clicks Close while a save is copying. The app should wait, then quit. Check the saved file's size against the `expected size` line in the output.
 
 ## Files
