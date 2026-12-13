@@ -120,7 +120,7 @@ test('flashes and beeps line up in the saved file', async ({ sc }, testInfo) => 
     await sc.click('pause');
   }
   await sc.click('stop');
-  await sc.waitMode('selected');
+  await sc.waitMode('selected', 120_000); // converting to MP4 takes longer for long recordings
 
   const out = testInfo.outputPath('sync.mp4');
   await sc.saveAs(out);

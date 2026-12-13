@@ -1,7 +1,14 @@
-// Hidden recorder: crops the screen to the selected box, adds the mic, writes MP4 chunks.
+// Hidden recorder: crops the screen to the selected box, adds the mic, sends video chunks.
 const bridge = window.api;
 const FPS = 30;
+// WebM first: it sends data every second, so it reaches disk while recording.
+// Chromium's MP4 writer holds everything until Stop. The main process converts to MP4.
 const MIME_TYPES = [
+  'video/webm;codecs=avc1.640033,opus', // High profile
+  'video/webm;codecs=avc1.4d0033,opus', // Main profile
+  'video/webm;codecs=avc1.42E01E,opus', // Baseline
+  'video/webm;codecs=h264,opus',
+  // Fallback: works, but the whole recording stays in memory until Stop.
   'video/mp4;codecs=avc1.640033,mp4a.40.2', // High profile
   'video/mp4;codecs=avc1.4d0033,mp4a.40.2', // Main profile
   'video/mp4;codecs=avc1.42E01E,mp4a.40.2', // Baseline
@@ -104,15 +111,15 @@ async function prepare() {
   audioCtx = new AudioContext({ sampleRate: 48000 });
   await audioCtx.resume();
   audioDest = audioCtx.createMediaStreamDestination();
-  // Keep a silent input always connected. If the destination has no input while
-  // paused, Chromium's MP4 writer gives all audio after resume the same timestamp.
+  // Keep a silent input always connected, so the audio track never has gaps. Without it,
+  // Chromium's MP4 writer gives all audio after resume the same timestamp.
   const silence = audioCtx.createConstantSource();
   silence.offset.value = 0;
   silence.connect(audioDest);
   silence.start();
 
   const mimeType = MIME_TYPES.find((m) => MediaRecorder.isTypeSupported(m));
-  if (!mimeType) throw new Error('This system cannot record MP4.');
+  if (!mimeType) throw new Error('This system cannot record H.264 video.');
   const out = new MediaStream([
     ...canvas.captureStream(FPS).getVideoTracks(),
     ...audioDest.stream.getAudioTracks(),
@@ -130,7 +137,7 @@ async function prepare() {
   recorder.onstop = () => {
     chunkQueue = chunkQueue.then(() => bridge.send('rec:stopped'));
   };
-  bridge.send('rec:ready');
+  bridge.send('rec:ready', mimeType);
 }
 
 async function micOn() {

@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  stamp, clampSelection, borderBounds, bubbleBounds, pickSource, withMp4, closeQuestion,
+  stamp, clampSelection, borderBounds, bubbleBounds, pickSource, withExt, convertArgs, closeQuestion,
 } = require('../../src/logic');
 
 const display = { width: 1920, height: 1080 };
@@ -83,15 +83,40 @@ test.describe('pickSource', () => {
   });
 });
 
-test.describe('withMp4', () => {
-  test('keeps a name that already ends in .mp4, in any case', () => {
-    assert.deepEqual(withMp4('C:\\v\\clip.mp4'), { path: 'C:\\v\\clip.mp4', added: false });
-    assert.deepEqual(withMp4('C:\\v\\clip.MP4'), { path: 'C:\\v\\clip.MP4', added: false });
+test.describe('withExt', () => {
+  test('keeps a name that already ends in the extension, in any case', () => {
+    assert.deepEqual(withExt('C:\\v\\clip.mp4', 'mp4'), { path: 'C:\\v\\clip.mp4', added: false });
+    assert.deepEqual(withExt('C:\\v\\clip.MP4', 'mp4'), { path: 'C:\\v\\clip.MP4', added: false });
+    assert.deepEqual(withExt('C:\\v\\clip.WebM', 'webm'), { path: 'C:\\v\\clip.WebM', added: false });
   });
 
-  test('adds .mp4 to other names', () => {
-    assert.deepEqual(withMp4('C:\\v\\clip'), { path: 'C:\\v\\clip.mp4', added: true });
-    assert.deepEqual(withMp4('C:\\v\\clip.mov'), { path: 'C:\\v\\clip.mov.mp4', added: true });
+  test('adds the extension to other names', () => {
+    assert.deepEqual(withExt('C:\\v\\clip', 'mp4'), { path: 'C:\\v\\clip.mp4', added: true });
+    assert.deepEqual(withExt('C:\\v\\clip.mov', 'mp4'), { path: 'C:\\v\\clip.mov.mp4', added: true });
+    assert.deepEqual(withExt('C:\\v\\clip.mp4', 'webm'), { path: 'C:\\v\\clip.mp4.webm', added: true });
+  });
+
+  test('does not treat a name ending in the letters as the extension', () => {
+    assert.deepEqual(withExt('C:\\v\\clipmp4', 'mp4'), { path: 'C:\\v\\clipmp4.mp4', added: true });
+  });
+});
+
+test.describe('convertArgs', () => {
+  const args = convertArgs('raw.webm', 'out.mp4');
+
+  test('reads the raw file and writes the MP4 last', () => {
+    assert.equal(args[args.indexOf('-i') + 1], 'raw.webm');
+    assert.equal(args.at(-1), 'out.mp4');
+  });
+
+  test('copies the video and converts the audio to mono AAC', () => {
+    assert.equal(args[args.indexOf('-c:v') + 1], 'copy');
+    assert.equal(args[args.indexOf('-c:a') + 1], 'aac');
+    assert.equal(args[args.indexOf('-ac') + 1], '1');
+  });
+
+  test('puts the index at the front for fast seeking', () => {
+    assert.equal(args[args.indexOf('-movflags') + 1], '+faststart');
   });
 });
 

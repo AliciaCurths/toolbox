@@ -79,14 +79,30 @@ function pickSource(sources, displays, displayId) {
 }
 
 /**
- * Adds ".mp4" unless the path already ends with it (any case).
+ * Adds the extension unless the path already ends with it (any case).
  * @param {string} filePath
+ * @param {string} ext Extension without the dot, e.g. "mp4".
  * @returns {{ path: string, added: boolean }} `added` is true if the name changed, so
  *   the save dialog never checked it for an existing file.
  */
-function withMp4(filePath) {
-  if (/\.mp4$/i.test(filePath)) return { path: filePath, added: false };
-  return { path: `${filePath}.mp4`, added: true };
+function withExt(filePath, ext) {
+  if (filePath.toLowerCase().endsWith(`.${ext.toLowerCase()}`)) return { path: filePath, added: false };
+  return { path: `${filePath}.${ext}`, added: true };
+}
+
+/**
+ * ffmpeg arguments that turn the raw recording (WebM, or MP4 on the fallback path) into
+ * the final MP4: H.264 video copied as-is, audio converted to mono AAC, index at the front.
+ * Mono, because the mic records one voice; it also halves the encoding time.
+ * @param {string} src Raw recording.
+ * @param {string} dst Final .mp4 file.
+ * @returns {string[]}
+ */
+function convertArgs(src, dst) {
+  return [
+    '-hide_banner', '-loglevel', 'error', '-y', '-i', src,
+    '-c:v', 'copy', '-c:a', 'aac', '-ac', '1', '-b:a', '96k', '-movflags', '+faststart', dst,
+  ];
 }
 
 /**
@@ -104,5 +120,5 @@ function closeQuestion(mode, hasUnsaved) {
 }
 
 module.exports = {
-  BORDER_W, stamp, clampSelection, borderBounds, bubbleBounds, pickSource, withMp4, closeQuestion,
+  BORDER_W, stamp, clampSelection, borderBounds, bubbleBounds, pickSource, withExt, convertArgs, closeQuestion,
 };

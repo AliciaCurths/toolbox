@@ -1,5 +1,7 @@
 // Shared setup for the end-to-end tests: launches the app and gives helpers to drive it.
 const { test: base, expect, _electron: electron } = require('@playwright/test');
+const { spawnSync } = require('child_process');
+const ffmpeg = require('ffmpeg-static');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -158,13 +160,38 @@ class Screencast {
     await this.waitMode('selected');
   }
 
-  /** Path and size of the unsaved recording in the app's temp folder. */
-  unsavedFile() {
-    const files = fs.readdirSync(TEMP_DIR).filter((f) => /^rec-.*\.mp4$/.test(f));
+  /**
+   * Path and size of the unsaved recording in the app's temp folder.
+   * @param {RegExp} pattern File name to look for: the converted MP4 by default.
+   */
+  unsavedFile(pattern = /^rec-.*\.mp4$/) {
+    const files = fs.readdirSync(TEMP_DIR).filter((f) => pattern.test(f));
     expect(files, 'one unsaved recording in the temp folder').toHaveLength(1);
     const file = path.join(TEMP_DIR, files[0]);
     return { path: file, size: fs.statSync(file).size };
   }
+
+  /** Size of the raw file being recorded right now, or 0 if there is none yet. */
+  rawSize() {
+    const files = fs.existsSync(TEMP_DIR) ? fs.readdirSync(TEMP_DIR).filter((f) => f.startsWith('raw-')) : [];
+    return files.length ? fs.statSync(path.join(TEMP_DIR, files[0])).size : 0;
+  }
+}
+
+/**
+ * Reads a video file's codecs and duration with ffmpeg.
+ * @param {string} file
+ * @returns {{ video: string | null, audio: string | null, channels: string | null, duration: number }}
+ */
+function probe(file) {
+  const out = spawnSync(ffmpeg, ['-hide_banner', '-i', file], { encoding: 'utf8' }).stderr;
+  const d = out.match(/Duration: (\d+):(\d+):([\d.]+)/);
+  return {
+    video: (out.match(/Video: (\w+)/) || [])[1] || null,
+    audio: (out.match(/Audio: (\w+)/) || [])[1] || null,
+    channels: (out.match(/Audio: .*?\d+ Hz, (\w+)/) || [])[1] || null,
+    duration: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0,
+  };
 }
 
 /**
@@ -204,8 +231,10 @@ const test = base.extend({
         await app.close().catch(() => {});
       }
       await testInfo.attach('app log', { body: log.join(''), contentType: 'text/plain' });
+      fs.mkdirSync(testInfo.outputDir, { recursive: true });
+      fs.writeFileSync(testInfo.outputPath('app.log'), log.join('')); // the console copy gets cut short
     }
   },
 });
 
-module.exports = { test, expect };
+module.exports = { test, expect, probe };

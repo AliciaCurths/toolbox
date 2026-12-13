@@ -21,7 +21,7 @@ Simple Windows screen recorder (portable .exe, no installer) with a webcam bubbl
 
 | Command | What it runs | Time |
 |---|---|---|
-| `npm test` | Unit tests (`tests/unit/`) for the pure helpers in `src/logic.js`: box clamping, monitor matching, file names. Node's built-in runner, no Electron. | < 1 s |
+| `npm test` | Unit tests (`tests/unit/`) for the pure helpers in `src/logic.js`: box clamping, monitor matching, file names, ffmpeg arguments. Node's built-in runner, no Electron. | < 1 s |
 | `npm run test:e2e` | End-to-end tests (`tests/e2e/`) with Playwright. Each test launches the real app and drives it through the toolbar. | ~1.5 min |
 | `npm run test:sync` | Audio/video sync check. Records a window that flashes white each second while the "mic" beeps, then measures both with ffmpeg. | ~15 s |
 
@@ -37,8 +37,8 @@ End-to-end tests:
 - Put saved files and logs in `test-results/`. Each failed test attaches the app's log.
 
 Files in `tests/e2e/`:
-- `record.spec.js`: select, record, pause, resume, stop, save; Esc; box too small.
-- `faults.spec.js`: recorder crash or hang, screen capture ending, monitor id blank or gone, Stop then quick Start.
+- `record.spec.js`: select, record, pause, resume, stop, save (checks H.264 + AAC and that paused time is cut); the recording reaches disk while recording; Esc; box too small.
+- `faults.spec.js`: recorder crash or hang (the recording so far is kept), screen capture ending, monitor id blank or gone, Stop then quick Start, conversion to MP4 failing (saved as `.webm`).
 - `save.spec.js`: buttons blocked while saving, Close during a save, "Replace it?" when Save adds `.mp4`.
 - `select.spec.js`: drags past the screen edges stop at the edge.
 - `fixtures.js`: launches the app and has the helpers the tests share.
@@ -46,14 +46,15 @@ Files in `tests/e2e/`:
 Settings the tests use (environment variables):
 - `SCREENCAST_DEBUG=1`: log state changes to the console.
 - `SCREENCAST_FINISH_TIMEOUT_MS`: how long to wait for the recorder after Stop (default 10000).
+- `SCREENCAST_FFMPEG`: path to ffmpeg. Tests point it at a missing file to make the conversion fail.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `src/main.js` | App state, windows, save, remux with ffmpeg, offline lock-down |
-| `src/logic.js` | Pure helpers (box math, monitor matching, file names), unit tested |
-| `src/recorder.*` | Hidden window: crops the screen, adds mic, writes MP4 |
+| `src/main.js` | App state, windows, save, convert to MP4 with ffmpeg, offline lock-down |
+| `src/logic.js` | Pure helpers (box math, monitor matching, file names, ffmpeg arguments), unit tested |
+| `src/recorder.*` | Hidden window: crops the screen, adds mic, records WebM (H.264 + Opus) in 1 s chunks |
 | `src/toolbar.*` | Toolbar buttons and timer |
 | `src/selector.*` | Drag-a-box screen |
 | `src/bubble.*` | Webcam bubble |

@@ -1,5 +1,5 @@
 const fs = require('fs');
-const { test, expect } = require('./fixtures');
+const { test, expect, probe } = require('./fixtures');
 
 test('select, record, pause, resume, stop and save', async ({ sc }, testInfo) => {
   await sc.select([100, 100], [741, 501]);
@@ -22,7 +22,14 @@ test('select, record, pause, resume, stop and save', async ({ sc }, testInfo) =>
   await expect(sc.toolbar.locator('#status')).toHaveText('Recording ready to save');
 
   const out = testInfo.outputPath('clip.mp4');
-  const { size } = sc.unsavedFile();
+  const { size, path: unsaved } = sc.unsavedFile();
+  // H.264 + mono AAC, and the paused 1.5 s is cut out: about 4 s of the 5.5 s.
+  const info = probe(unsaved);
+  expect(info.video).toBe('h264');
+  expect(info.audio).toBe('aac');
+  expect(info.channels).toBe('mono');
+  expect(info.duration).toBeGreaterThan(3.5);
+  expect(info.duration).toBeLessThan(5);
   await sc.saveAs(out);
   await sc.click('save');
   await expect.poll(() => sc.modes()).toEqual(expect.arrayContaining(['saving']));
@@ -33,6 +40,22 @@ test('select, record, pause, resume, stop and save', async ({ sc }, testInfo) =>
   await sc.click('cancel');
   await sc.waitMode('idle');
   expect(await sc.messages()).toEqual([]);
+});
+
+test('the recording reaches disk while recording', async ({ sc }) => {
+  await sc.select([100, 100], [741, 501]);
+  await sc.waitMode('selected');
+  await sc.click('start');
+  await sc.waitMode('recording');
+  // Chunks arrive about every second, so the raw file keeps growing before Stop.
+  // (Chromium's MP4 writer only flushes now and then, so it fails this.)
+  await expect.poll(() => sc.rawSize(), { timeout: 3000 }).toBeGreaterThan(0);
+  for (let i = 0; i < 3; i++) {
+    const before = sc.rawSize();
+    await expect.poll(() => sc.rawSize(), { timeout: 2000, intervals: [100] }).toBeGreaterThan(before);
+  }
+  await sc.click('stop');
+  await sc.waitMode('selected');
 });
 
 test('Esc cancels selecting', async ({ sc }) => {

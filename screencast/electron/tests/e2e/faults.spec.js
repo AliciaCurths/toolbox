@@ -1,5 +1,7 @@
 // The app must recover, and never record the wrong thing, when parts of it fail.
-const { test, expect } = require('./fixtures');
+const fs = require('fs');
+const path = require('path');
+const { test, expect, probe } = require('./fixtures');
 
 async function selectBox(sc) {
   await sc.select([100, 100], [741, 501]);
@@ -22,12 +24,15 @@ test('recorder crashes while recording', async ({ sc }) => {
   await selectBox(sc);
   await sc.click('start');
   await sc.waitMode('recording');
-  await sc.toolbar.waitForTimeout(2000);
+  await sc.toolbar.waitForTimeout(3000);
   await sc.crashRecorder();
   await sc.waitMode('selected');
-  // MP4 MediaRecorder holds all data until stop, so nothing can be kept (see REVIEW-ITEMS #8).
-  await expect(sc.toolbar.locator('#save')).toBeDisabled();
-  expect(await sc.messages()).toEqual([expect.stringMatching(/stopped unexpectedly/)]);
+  // Chunks reach disk every second, so what was recorded before the crash is kept.
+  await expect(sc.toolbar.locator('#save')).toBeEnabled();
+  expect(await sc.messages()).toEqual([expect.stringMatching(/stopped unexpectedly.*kept up to that point/)]);
+  const info = probe(sc.unsavedFile().path);
+  expect(info.video).toBe('h264');
+  expect(info.duration).toBeGreaterThan(1.5);
 });
 
 test.describe('recorder hangs before Stop', () => {
@@ -37,13 +42,15 @@ test.describe('recorder hangs before Stop', () => {
     await selectBox(sc);
     await sc.click('start');
     await sc.waitMode('recording');
-    await sc.toolbar.waitForTimeout(1000);
+    await sc.toolbar.waitForTimeout(3000);
     await sc.inRecorder('for (;;) {}');
     await sc.toolbar.waitForTimeout(300);
     await sc.click('stop');
     await sc.waitMode('finishing');
     await sc.waitMode('selected', 5000);
-    expect(await sc.messages()).toEqual([expect.stringMatching(/did not finish in time/)]);
+    expect(await sc.messages()).toEqual([expect.stringMatching(/did not finish in time.*kept up to that point/)]);
+    await expect(sc.toolbar.locator('#save')).toBeEnabled();
+    expect(probe(sc.unsavedFile().path).duration).toBeGreaterThan(1.5);
   });
 });
 
@@ -109,4 +116,22 @@ test('Stop as the countdown ends, then Start, runs the full new countdown', asyn
   const took = Date.now() - restartedAt;
   expect(took, 'second countdown length in ms').toBeGreaterThanOrEqual(3000);
   expect(await sc.modes()).toEqual(['idle', 'selecting', 'selected', 'countdown', 'selected', 'countdown', 'recording']);
+});
+
+test.describe('conversion to MP4 fails', () => {
+  test.use({ env: { SCREENCAST_FFMPEG: path.join(__dirname, 'no-such-ffmpeg.exe') } });
+
+  test('the raw recording can be saved as WebM', async ({ sc }, testInfo) => {
+    await sc.record(2000);
+    expect(await sc.messages()).toEqual([expect.stringMatching(/Could not convert the recording to MP4/)]);
+    await expect(sc.toolbar.locator('#save')).toBeEnabled();
+    const { size } = sc.unsavedFile(/^raw-.*\.webm$/);
+    const base = path.join(testInfo.outputDir, 'clip'); // no extension: the app adds .webm
+    fs.mkdirSync(testInfo.outputDir, { recursive: true });
+    await sc.saveAs(base);
+    await sc.click('save');
+    await sc.waitMode('selected');
+    expect(fs.statSync(`${base}.webm`).size).toBe(size);
+    expect(fs.existsSync(`${base}.mp4`)).toBe(false);
+  });
 });

@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const { execFile } = require('child_process');
 const {
-  BORDER_W, stamp, clampSelection, borderBounds, bubbleBounds, pickSource, withMp4, closeQuestion,
+  BORDER_W, stamp, clampSelection, borderBounds, bubbleBounds, pickSource, withExt, convertArgs, closeQuestion,
 } = require('./logic');
 
 const MIN_SEL = 200;
@@ -33,12 +33,12 @@ let savePromise = null; // set while a save runs
 const st = {
   mode: 'idle',
   selection: null, // { displayId, displayBounds, rel, rect }
-  unsaved: null, // { path, startedAt }
+  unsaved: null, // { path, startedAt, ext: 'mp4' | 'webm' }
   elapsedMs: 0,
   runningSince: null,
 };
 let modeBeforeSelect = 'idle';
-let rec = null; // { ready, resolveReady, began, rawPath, stream, startedAt, stopTimer, failReason, captureError }
+let rec = null; // { ready, resolveReady, ext, began, rawPath, stream, startedAt, stopAt, stopTimer, failReason, captureError }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
@@ -88,7 +88,8 @@ function destroy(w) {
 }
 
 function ffmpegPath() {
-  return require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+  // Tests set SCREENCAST_FFMPEG to a missing file to make the conversion fail.
+  return process.env.SCREENCAST_FFMPEG || require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
 }
 
 const DEBUG = process.env.SCREENCAST_DEBUG === '1';
@@ -337,7 +338,12 @@ function findSource(sources, displays, displayId) {
   return src;
 }
 
-ipcMain.on('rec:ready', () => rec && rec.resolveReady(true));
+ipcMain.on('rec:ready', (_e, mimeType) => {
+  if (!rec) return;
+  rec.ext = String(mimeType).startsWith('video/webm') ? 'webm' : 'mp4';
+  log('recording as', mimeType);
+  rec.resolveReady(true);
+});
 
 ipcMain.on('rec:error', (_e, text) => {
   log('recorder error:', text);
@@ -376,7 +382,10 @@ ipcMain.on('rec:chunk', (_e, bytes) => {
   if (rec && rec.stream && !rec.stream.destroyed) rec.stream.write(Buffer.from(bytes));
 });
 
-ipcMain.on('rec:stopped', () => finalize());
+ipcMain.on('rec:stopped', () => {
+  if (rec && rec.stopAt) log('recorder stopped after', Date.now() - rec.stopAt, 'ms');
+  finalize();
+});
 
 async function start() {
   if (st.mode !== 'selected') return;
@@ -437,7 +446,7 @@ async function finishCountdown() {
 function begin(r) {
   if (st.mode !== 'countdown' || !rec || rec !== r) return;
   fs.mkdirSync(TEMP_DIR, { recursive: true });
-  rec.rawPath = path.join(TEMP_DIR, `raw-${Date.now()}.mp4`);
+  rec.rawPath = path.join(TEMP_DIR, `raw-${Date.now()}.${rec.ext || 'mp4'}`);
   rec.stream = fs.createWriteStream(rec.rawPath);
   rec.stream.on('error', (err) => {
     log('write error', err.message);
@@ -472,6 +481,7 @@ function stop() {
   setMode('finishing');
   if (recorder && !recorder.isDestroyed()) {
     recorder.webContents.send('rec:stop');
+    if (rec) rec.stopAt = Date.now();
     if (rec) rec.stopTimer = setTimeout(onStopTimeout, FINISH_TIMEOUT_MS);
   } else {
     finalize();
@@ -506,23 +516,31 @@ async function finalize() {
     if (failReason) message(`${failReason} The recording was kept up to that point.`, 'warning');
     const out = path.join(TEMP_DIR, `rec-${Date.now()}.mp4`);
     try {
-      await remux(rawPath, out);
+      const t0 = Date.now();
+      await convert(rawPath, out);
+      log('converted', fs.statSync(rawPath).size, 'bytes in', Date.now() - t0, 'ms');
       fs.rmSync(rawPath, { force: true });
-      st.unsaved = { path: out, startedAt };
+      st.unsaved = { path: out, startedAt, ext: 'mp4' };
     } catch (err) {
-      log('remux failed, keeping raw file:', err.message);
-      st.unsaved = { path: rawPath, startedAt };
+      log('convert failed, keeping raw file:', err.message);
+      fs.rmSync(out, { force: true });
+      const ext = path.extname(rawPath).slice(1);
+      st.unsaved = { path: rawPath, startedAt, ext };
+      if (ext === 'webm') {
+        message('Could not convert the recording to MP4. You can save it as WebM. It plays in VLC.', 'warning');
+      }
     }
   }
   setMode(st.selection ? 'selected' : 'idle');
 }
 
-// Rewrites the file so it has a proper index (correct duration, fast seeking).
-function remux(src, dst) {
+// Turns the raw recording into the final MP4 (see convertArgs). Also gives it a proper
+// index, so duration and seeking work. A cut-off raw file still converts.
+function convert(src, dst) {
   return new Promise((resolve, reject) => {
     execFile(
       ffmpegPath(),
-      ['-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-c', 'copy', '-movflags', '+faststart', dst],
+      convertArgs(src, dst),
       { windowsHide: true },
       (err, _out, stderr) => (err ? reject(new Error(stderr || err.message)) : resolve()),
     );
@@ -536,26 +554,28 @@ function discardUnsaved() {
 }
 
 /**
- * Returns the .mp4 path to save to, or null if cancelled. If the app has to add
- * ".mp4", Windows never checked that name, so ask before replacing a file.
+ * Returns the path to save to (.mp4, or .webm if conversion failed), or null if cancelled.
+ * If the app has to add the extension, Windows never checked that name, so ask before
+ * replacing a file.
  */
 async function chooseSavePath(item, targetPath) {
-  let defaultPath = path.join(app.getPath('videos'), `Screencast ${stamp(item.startedAt)}.mp4`);
+  const ext = item.ext || 'mp4';
+  let defaultPath = path.join(app.getPath('videos'), `Screencast ${stamp(item.startedAt)}.${ext}`);
   for (;;) {
     let filePath = targetPath;
     if (!filePath) {
       const res = await dialog.showSaveDialog(toolbar, {
         title: 'Save recording',
         defaultPath,
-        filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
+        filters: [{ name: ext === 'webm' ? 'WebM video' : 'MP4 video', extensions: [ext] }],
       });
       if (res.canceled || !res.filePath) return null;
       filePath = res.filePath;
     }
-    const { path: mp4Path, added } = withMp4(filePath);
-    if (!added) return mp4Path; // the dialog checked this exact name
-    if (!fs.existsSync(mp4Path)) return mp4Path;
-    if (await ask(`${path.basename(mp4Path)} already exists. Replace it?`)) return mp4Path;
+    const { path: fullPath, added } = withExt(filePath, ext);
+    if (!added) return fullPath; // the dialog checked this exact name
+    if (!fs.existsSync(fullPath)) return fullPath;
+    if (await ask(`${path.basename(fullPath)} already exists. Replace it?`)) return fullPath;
     if (targetPath) return null; // no dialog to reopen
     defaultPath = filePath; // reopen the dialog with the typed name
   }
