@@ -26,6 +26,8 @@ Simple Windows screen recorder (portable .exe, no installer) with a webcam bubbl
 | `npm run test:sync` | Audio/video sync check. Records a window that flashes white each second while the "mic" beeps, then measures both with ffmpeg. | ~15 s |
 
 Run one test by name: `npm run test:e2e -- -g "Close during a save"`.
+Check for A/V drift over a long recording: `SYNC_MINUTES=10 npm run test:sync` (PowerShell: `$env:SYNC_MINUTES=10; npm run test:sync`). It prints the median offset per minute and fails if it changes by more than 30 ms.
+Check whether Pause/Resume shifts the offset: `SYNC_PAUSES=20 npm run test:sync` records 21 segments of 15 s (`SYNC_SEGMENT_S` changes the length). It prints the median offset per segment and the trend per pause.
 Watch it run step by step: `npm run test:e2e -- --debug`.
 
 End-to-end tests:
