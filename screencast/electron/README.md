@@ -34,6 +34,9 @@ Add `--fault=<case>` to check that the app recovers when the hidden recorder fai
 - `monitor-id`: pretends Windows left the capture source's monitor id blank. With one monitor, it should still record.
 - `monitor-gone`: pretends the selected monitor was unplugged. Recording should not start, and an error is shown.
 - `drag-past-edge`: simulates drags past the screen edges. The box should stop at the edge.
+- `quick-restart`: Stop right as the countdown ends, then Start again. The new countdown should run its full length.
+- `capture-ended-countdown`: the screen capture ends during 3-2-1. Recording should not start.
+- `save-overwrite`: saves to a name without `.mp4` where the `.mp4` file exists. Answers "No", then "Yes", to "Replace it?" and checks the file each time.
 - `save-close`: clicks Close while a save is copying. The app should wait, then quit. Check the saved file's size against the `expected size` line in the output.
 
 ## Files

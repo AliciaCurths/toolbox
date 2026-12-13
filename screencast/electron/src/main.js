@@ -131,8 +131,15 @@ function message(text, type = 'info') {
   dialog.showMessageBox(toolbar, { type, title: 'Screencast', message: text, buttons: ['OK'] });
 }
 
+let selftestAnswer = true; // self-test only: answer to every ask()
+let selftestAsks = 0; // self-test only: questions asked so far
+
 async function ask(text) {
-  if (SELFTEST) return true;
+  if (SELFTEST) {
+    selftestAsks++;
+    log('ask:', text, '->', selftestAnswer ? 'Yes' : 'No');
+    return selftestAnswer;
+  }
   const { response } = await dialog.showMessageBox(toolbar, {
     type: 'warning', title: 'Screencast', message: text, buttons: ['Yes', 'No'], defaultId: 1, cancelId: 1,
   });
@@ -399,7 +406,10 @@ ipcMain.on('rec:live', () => {
 
 ipcMain.on('rec:warn', (_e, text) => message(text, 'warning'));
 ipcMain.on('rec:ended', () => {
-  if (st.mode === 'recording' || st.mode === 'paused') {
+  if (st.mode === 'countdown' && rec && !rec.began) {
+    abortCountdown();
+    message('Screen capture ended before recording started.', 'warning');
+  } else if (st.mode === 'recording' || st.mode === 'paused') {
     message('Screen capture ended. The recording was stopped.', 'warning');
     stop();
   }
@@ -458,14 +468,17 @@ function abortCountdown() {
 
 async function finishCountdown() {
   clearCountdown();
-  const ok = await rec.ready;
-  if (!ok || st.mode !== 'countdown') return;
+  const r = rec;
+  if (!r) return;
+  const ok = await r.ready;
+  if (!ok || st.mode !== 'countdown' || rec !== r) return; // stopped, or a new countdown started
   // Short wait so the countdown is fully gone from the screen.
-  setTimeout(begin, 250);
+  setTimeout(() => begin(r), 250);
 }
 
-function begin() {
-  if (st.mode !== 'countdown' || !rec) return;
+/** Starts recording, but only if `r` is still the current countdown. */
+function begin(r) {
+  if (st.mode !== 'countdown' || !rec || rec !== r) return;
   fs.mkdirSync(TEMP_DIR, { recursive: true });
   rec.rawPath = path.join(TEMP_DIR, `raw-${Date.now()}.mp4`);
   rec.stream = fs.createWriteStream(rec.rawPath);
@@ -565,6 +578,32 @@ function discardUnsaved() {
   pushState();
 }
 
+/**
+ * Returns the .mp4 path to save to, or null if cancelled. If the app has to add
+ * ".mp4", Windows never checked that name, so ask before replacing a file.
+ */
+async function chooseSavePath(item, targetPath) {
+  let defaultPath = path.join(app.getPath('videos'), `Screencast ${stamp(item.startedAt)}.mp4`);
+  for (;;) {
+    let filePath = targetPath;
+    if (!filePath) {
+      const res = await dialog.showSaveDialog(toolbar, {
+        title: 'Save recording',
+        defaultPath,
+        filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
+      });
+      if (res.canceled || !res.filePath) return null;
+      filePath = res.filePath;
+    }
+    if (/\.mp4$/i.test(filePath)) return filePath; // the dialog checked this exact name
+    const mp4Path = `${filePath}.mp4`;
+    if (!fs.existsSync(mp4Path)) return mp4Path;
+    if (await ask(`${path.basename(mp4Path)} already exists. Replace it?`)) return mp4Path;
+    if (targetPath) return null; // no dialog to reopen
+    defaultPath = filePath; // reopen the dialog with the typed name
+  }
+}
+
 /** Saves the unsaved recording. Returns a promise that settles when the save is over. */
 function save(targetPath) {
   if (!st.unsaved || (st.mode !== 'idle' && st.mode !== 'selected')) return Promise.resolve();
@@ -575,17 +614,8 @@ function save(targetPath) {
 async function saveUnsaved(item, prevMode, targetPath) {
   setMode('saving'); // blocks Start, Save, Select and Cancel until done
   try {
-    let filePath = targetPath;
-    if (!filePath) {
-      const res = await dialog.showSaveDialog(toolbar, {
-        title: 'Save recording',
-        defaultPath: path.join(app.getPath('videos'), `Screencast ${stamp(item.startedAt)}.mp4`),
-        filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
-      });
-      if (res.canceled || !res.filePath) return;
-      filePath = res.filePath;
-    }
-    if (!/\.mp4$/i.test(filePath)) filePath += '.mp4';
+    const filePath = await chooseSavePath(item, targetPath);
+    if (!filePath) return;
     try {
       await fs.promises.copyFile(item.path, filePath);
     } catch (err) {
@@ -770,6 +800,54 @@ async function faultTest(out, recMs, wait, until) {
       return st.mode === 'selected';
     });
     check(!recorded && !st.unsaved, 'expected no recording');
+  } else if (FAULT === 'quick-restart') {
+    await until(() => st.mode === 'countdown' && rec);
+    check(await rec.ready, 'recorder not ready');
+    finishCountdown(); // end the countdown now, so the 250 ms begin timer is pending
+    await wait(50);
+    stop(); // aborts the countdown
+    await start(); // new countdown: must run its full length
+    const t1 = Date.now();
+    await until(() => st.mode === 'recording' || st.mode === 'selected');
+    const took = Date.now() - t1;
+    log('second countdown took', took, 'ms');
+    check(st.mode === 'recording' && took >= COUNTDOWN_SECS * 1000,
+      `recording started after ${took} ms, expected at least ${COUNTDOWN_SECS * 1000}`);
+    stop();
+    await until(() => st.mode === 'selected');
+  } else if (FAULT === 'capture-ended-countdown') {
+    await until(() => st.mode === 'countdown' && rec);
+    check(await rec.ready, 'recorder not ready');
+    // Same event Windows sends when the captured monitor goes away.
+    recorder.webContents.executeJavaScript("screenStream.getVideoTracks()[0].dispatchEvent(new Event('ended'))");
+    await until(() => st.mode !== 'countdown');
+    check(st.mode === 'selected', `expected the countdown to stop, got mode ${st.mode}`);
+    await wait(COUNTDOWN_SECS * 1000); // make sure nothing starts later
+    check(st.mode === 'selected' && !st.unsaved, 'expected no recording');
+  } else if (FAULT === 'save-overwrite') {
+    await until(() => st.mode === 'recording');
+    await wait(recMs);
+    stop();
+    await until(() => st.mode === 'selected');
+    check(st.unsaved, 'expected a recording to save');
+    const size = fs.statSync(st.unsaved.path).size;
+    const base = path.join(path.dirname(out), 'existing'); // no extension: the app adds .mp4
+    const keep = 'keep me';
+    fs.writeFileSync(`${base}.mp4`, keep);
+    // "No": the existing file must not change.
+    selftestAnswer = false;
+    let asks = selftestAsks;
+    await save(base);
+    check(selftestAsks === asks + 1, 'expected one "Replace?" question');
+    check(fs.readFileSync(`${base}.mp4`, 'utf8') === keep, 'existing file was replaced after "No"');
+    check(st.unsaved && st.mode === 'selected', 'expected the recording to stay unsaved');
+    // "Yes": the file is replaced.
+    selftestAnswer = true;
+    asks = selftestAsks;
+    await save(base);
+    check(selftestAsks === asks + 1, 'expected one "Replace?" question');
+    check(fs.statSync(`${base}.mp4`).size === size, 'existing file was not replaced after "Yes"');
+    check(!st.unsaved, 'expected the recording to be saved');
   } else if (FAULT === 'drag-past-edge') {
     const d = screen.getDisplayNearestPoint(st.selection.rect);
     const { width: W, height: H } = d.bounds;
