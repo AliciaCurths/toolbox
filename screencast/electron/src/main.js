@@ -31,8 +31,10 @@ let countdownWin = null;
 let selectors = [];
 let countdownTimers = [];
 let quitting = false;
+let closePending = false;
+let savePromise = null; // set while a save runs
 
-// mode: idle | selecting | selected | countdown | recording | paused | finishing
+// mode: idle | selecting | selected | countdown | recording | paused | finishing | saving
 const st = {
   mode: 'idle',
   selection: null, // { displayId, displayBounds, rel, rect }
@@ -162,9 +164,19 @@ function createToolbar() {
   toolbar.on('close', async (e) => {
     if (quitting) return;
     e.preventDefault();
-    if (await confirmClose()) {
-      quitting = true;
-      app.quit();
+    if (closePending) return; // a close is already waiting or asking
+    closePending = true;
+    try {
+      if (savePromise) {
+        log('close: waiting for save to finish');
+        await savePromise;
+      }
+      if (await confirmClose()) {
+        quitting = true;
+        app.quit();
+      }
+    } finally {
+      closePending = false;
     }
   });
 }
@@ -530,27 +542,42 @@ function discardUnsaved() {
   pushState();
 }
 
-async function save(targetPath) {
-  if (!st.unsaved || (st.mode !== 'idle' && st.mode !== 'selected')) return;
-  let filePath = targetPath;
-  if (!filePath) {
-    const res = await dialog.showSaveDialog(toolbar, {
-      title: 'Save recording',
-      defaultPath: path.join(app.getPath('videos'), `Screencast ${stamp(st.unsaved.startedAt)}.mp4`),
-      filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
-    });
-    if (res.canceled || !res.filePath) return;
-    filePath = res.filePath;
-  }
-  if (!/\.mp4$/i.test(filePath)) filePath += '.mp4';
+/** Saves the unsaved recording. Returns a promise that settles when the save is over. */
+function save(targetPath) {
+  if (!st.unsaved || (st.mode !== 'idle' && st.mode !== 'selected')) return Promise.resolve();
+  savePromise = saveUnsaved(st.unsaved, st.mode, targetPath).finally(() => { savePromise = null; });
+  return savePromise;
+}
+
+async function saveUnsaved(item, prevMode, targetPath) {
+  setMode('saving'); // blocks Start, Save, Select and Cancel until done
   try {
-    await fs.promises.copyFile(st.unsaved.path, filePath);
-    fs.rmSync(st.unsaved.path, { force: true });
-    st.unsaved = null;
+    let filePath = targetPath;
+    if (!filePath) {
+      const res = await dialog.showSaveDialog(toolbar, {
+        title: 'Save recording',
+        defaultPath: path.join(app.getPath('videos'), `Screencast ${stamp(item.startedAt)}.mp4`),
+        filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
+      });
+      if (res.canceled || !res.filePath) return;
+      filePath = res.filePath;
+    }
+    if (!/\.mp4$/i.test(filePath)) filePath += '.mp4';
+    try {
+      await fs.promises.copyFile(item.path, filePath);
+    } catch (err) {
+      message(`Could not save the file.\n${err.message}`, 'error');
+      return;
+    }
     log('saved', filePath);
-    pushState();
-  } catch (err) {
-    message(`Could not save the file.\n${err.message}`, 'error');
+    if (st.unsaved === item) st.unsaved = null;
+    try {
+      fs.rmSync(item.path, { force: true });
+    } catch (err) {
+      log('could not remove temp file:', err.message); // the save itself worked
+    }
+  } finally {
+    setMode(prevMode);
   }
 }
 
@@ -624,7 +651,7 @@ function selftest() {
     await wait(1500);
     await start();
     if (FAULT) {
-      await faultTest(recMs, wait, until);
+      await faultTest(out, recMs, wait, until);
       quitting = true;
       app.quit();
       return;
@@ -652,7 +679,7 @@ function selftest() {
 }
 
 // Self-test only: break the recorder on purpose and check the app recovers.
-async function faultTest(recMs, wait, until) {
+async function faultTest(out, recMs, wait, until) {
   const check = (ok, what) => {
     if (!ok) throw new Error(`fault=${FAULT}: ${what}`);
   };
@@ -676,6 +703,28 @@ async function faultTest(recMs, wait, until) {
     await until(() => st.mode === 'selected');
     // MP4 MediaRecorder holds all data until stop, so nothing can be kept (see REVIEW-ITEMS #8).
     check(!st.unsaved, 'expected no recording');
+  } else if (FAULT === 'save-race' || FAULT === 'save-close') {
+    await until(() => st.mode === 'recording');
+    await wait(recMs);
+    stop();
+    await until(() => st.mode === 'selected');
+    check(st.unsaved, 'expected a recording to save');
+    const size = fs.statSync(st.unsaved.path).size;
+    log('expected size', size);
+    const saving = save(out); // no dialog, so the copy is already running
+    check(st.mode === 'saving', `expected mode saving, got ${st.mode}`);
+    if (FAULT === 'save-close') {
+      toolbar.close(); // should wait for the save, then quit
+      await new Promise(() => {}); // the app quits; the caller checks the file
+    }
+    await start(); // would ask "Discard?" (auto-yes in self-test)
+    save(out);
+    startSelect();
+    cancelSelection();
+    await saving;
+    check(st.mode === 'selected', `expected mode selected, got ${st.mode}`);
+    check(!st.unsaved, 'expected the recording to be saved');
+    check(fs.statSync(out).size === size, 'saved file has the wrong size');
   } else {
     throw new Error(`unknown fault: ${FAULT}`);
   }

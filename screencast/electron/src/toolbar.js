@@ -34,6 +34,7 @@ function renderStatus() {
     recording: `● ${fmt(elapsed())}`,
     paused: `❚❚ ${fmt(elapsed())}`,
     finishing: 'Finishing…',
+    saving: 'Saving…',
   }[m];
   el.textContent = text || '';
 }

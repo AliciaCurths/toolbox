@@ -30,6 +30,8 @@ Add `--fault=<case>` to check that the app recovers when the hidden recorder fai
 - `crash-countdown`: the recorder crashes during 3-2-1.
 - `crash`: the recorder crashes while recording.
 - `hang`: the recorder freezes before Stop. This takes about 10 s, the finish timeout.
+- `save-race`: clicks Start, Save, Select and Cancel while a save is copying. Checks the file is saved whole.
+- `save-close`: clicks Close while a save is copying. The app should wait, then quit. Check the saved file's size against the `expected size` line in the output.
 
 ## Files
 
