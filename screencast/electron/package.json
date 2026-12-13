@@ -7,12 +7,15 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "selftest": "electron . --selftest",
+    "test": "node --test tests/unit/*.test.js",
+    "test:e2e": "playwright test --project=e2e",
+    "test:sync": "playwright test --project=sync",
     "dist": "electron-builder --win portable"
   },
   "license": "UNLICENSED",
   "type": "commonjs",
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "electron": "45.5.0",
     "electron-builder": "^26.18.0"
   },

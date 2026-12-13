@@ -17,33 +17,40 @@ Simple Windows screen recorder (portable .exe, no installer) with a webcam bubbl
 6. **Save** -> choose where to put the MP4.
 7. **Cancel** removes the box and turns the camera off.
 
-## Dev self-test
+## Tests
 
-`npm run selftest -- --out=C:\path\test.mp4`
+| Command | What it runs | Time |
+|---|---|---|
+| `npm test` | Unit tests (`tests/unit/`) for the pure helpers in `src/logic.js`: box clamping, monitor matching, file names. Node's built-in runner, no Electron. | < 1 s |
+| `npm run test:e2e` | End-to-end tests (`tests/e2e/`) with Playwright. Each test launches the real app and drives it through the toolbar. | ~1.5 min |
+| `npm run test:sync` | Audio/video sync check. Records a window that flashes white each second while the "mic" beeps, then measures both with ffmpeg. | ~15 s |
 
-Runs select -> countdown -> record -> pause -> resume -> stop -> save with no dialogs, then quits.
-It uses the real camera, mic, and screen.
+Run one test by name: `npm run test:e2e -- -g "Close during a save"`.
+Watch it run step by step: `npm run test:e2e -- --debug`.
 
-Add `--sync` to check audio/video sync instead. It uses a fake camera, a beep instead of the mic, and a window that flashes white each second inside the box (`src/flash-test.html`). Compare flash and beep times in the output; they should match within about 0.1 s.
+End-to-end tests:
+- Use a fake camera and mic, but record the real screen. Don't use the computer while they run.
+- Replace the app's dialogs with fakes that answer Yes, or as the test says.
+- Need the app to be closed (it allows only one copy at a time).
+- Put saved files and logs in `test-results/`. Each failed test attaches the app's log.
 
-Add `--fault=<case>` to check that the app recovers when the hidden recorder fails. It exits with code 1 if the app does not end up back in "selected".
-- `crash-countdown`: the recorder crashes during 3-2-1.
-- `crash`: the recorder crashes while recording.
-- `hang`: the recorder freezes before Stop. This takes about 10 s, the finish timeout.
-- `save-race`: clicks Start, Save, Select and Cancel while a save is copying. Checks the file is saved whole.
-- `monitor-id`: pretends Windows left the capture source's monitor id blank. With one monitor, it should still record.
-- `monitor-gone`: pretends the selected monitor was unplugged. Recording should not start, and an error is shown.
-- `drag-past-edge`: simulates drags past the screen edges. The box should stop at the edge.
-- `quick-restart`: Stop right as the countdown ends, then Start again. The new countdown should run its full length.
-- `capture-ended-countdown`: the screen capture ends during 3-2-1. Recording should not start.
-- `save-overwrite`: saves to a name without `.mp4` where the `.mp4` file exists. Answers "No", then "Yes", to "Replace it?" and checks the file each time.
-- `save-close`: clicks Close while a save is copying. The app should wait, then quit. Check the saved file's size against the `expected size` line in the output.
+Files in `tests/e2e/`:
+- `record.spec.js`: select, record, pause, resume, stop, save; Esc; box too small.
+- `faults.spec.js`: recorder crash or hang, screen capture ending, monitor id blank or gone, Stop then quick Start.
+- `save.spec.js`: buttons blocked while saving, Close during a save, "Replace it?" when Save adds `.mp4`.
+- `select.spec.js`: drags past the screen edges stop at the edge.
+- `fixtures.js`: launches the app and has the helpers the tests share.
+
+Settings the tests use (environment variables):
+- `SCREENCAST_DEBUG=1`: log state changes to the console.
+- `SCREENCAST_FINISH_TIMEOUT_MS`: how long to wait for the recorder after Stop (default 10000).
 
 ## Files
 
 | File | Purpose |
 |---|---|
 | `src/main.js` | App state, windows, save, remux with ffmpeg, offline lock-down |
+| `src/logic.js` | Pure helpers (box math, monitor matching, file names), unit tested |
 | `src/recorder.*` | Hidden window: crops the screen, adds mic, writes MP4 |
 | `src/toolbar.*` | Toolbar buttons and timer |
 | `src/selector.*` | Drag-a-box screen |

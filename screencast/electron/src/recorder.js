@@ -23,8 +23,6 @@ let lastFrame = null;
 let video = null; // fallback path
 let chunkQueue = Promise.resolve();
 let cmdQueue = Promise.resolve();
-let testSignal = false; // self-test only: beeps instead of the mic
-let testBeep = null;
 
 function fail(err) {
   bridge.send('rec:error', String((err && err.message) || err));
@@ -60,7 +58,6 @@ function draw(source) {
 
 async function prepare() {
   const cfg = await bridge.invoke('rec:config');
-  testSignal = !!cfg.testSignal;
   const sf = cfg.scaleFactor || 1;
   screenStream = await navigator.mediaDevices.getDisplayMedia({
     video: {
@@ -136,25 +133,7 @@ async function prepare() {
   bridge.send('rec:ready');
 }
 
-// Self-test only: 1 kHz beep for the first 100 ms of every wall-clock second.
-function makeTestBeep() {
-  const osc = audioCtx.createOscillator();
-  osc.frequency.value = 1000;
-  const gain = audioCtx.createGain();
-  gain.gain.value = 0;
-  osc.connect(gain);
-  osc.start();
-  setInterval(() => { gain.gain.value = Date.now() % 1000 < 100 ? 0.5 : 0; }, 2);
-  return gain;
-}
-
 async function micOn() {
-  if (testSignal) {
-    testBeep = testBeep || makeTestBeep();
-    micNode = testBeep;
-    micNode.connect(audioDest);
-    return;
-  }
   try {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     micNode = audioCtx.createMediaStreamSource(micStream);
@@ -170,7 +149,6 @@ async function micOn() {
 function micOff() {
   if (micNode) micNode.disconnect();
   micNode = null;
-  if (testSignal) return;
   if (micStream) micStream.getTracks().forEach((t) => t.stop());
   micStream = null;
 }

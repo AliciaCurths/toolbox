@@ -41,6 +41,7 @@ function renderStatus() {
 
 function render() {
   const m = state.mode;
+  document.body.dataset.mode = m; // lets tests wait for a mode
   $('select').disabled = !(m === 'idle' || m === 'selected');
   $('cancel').disabled = m !== 'selected';
   $('start').disabled = m !== 'selected';

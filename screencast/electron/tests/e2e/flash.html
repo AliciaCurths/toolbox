@@ -6,7 +6,7 @@
   <style>html, body { margin: 0; height: 100%; background: #000; }</style>
 </head>
 <body>
-  <!-- Self-test only: white for the first 150 ms of every wall-clock second. -->
+  <!-- White for the first 150 ms of every wall-clock second. -->
   <script>
     (function loop() {
       document.body.style.background = Date.now() % 1000 < 150 ? '#fff' : '#000';
